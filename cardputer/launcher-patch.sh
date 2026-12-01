@@ -11,6 +11,8 @@
 #
 # The launcher is the running UI, so install restarts it and watches it for a few
 # seconds. If the new binary does not stay up, the stock one goes back by itself.
+# The restart and the watch run in their own systemd unit: apps started from the
+# launcher (its terminal included) live in the launcher's cgroup and die with it.
 
 set -eu
 
@@ -39,14 +41,15 @@ need_root() {
     fi
 }
 
+# The launcher always runs as UID 1000 (see the applaunch postinst).
 ui_user() {
-    # The launcher runs as UID 1000 (see the applaunch postinst).
-    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then echo "$SUDO_USER"
-    else getent passwd 1000 | cut -d: -f1; fi
+    getent passwd 1000 | cut -d: -f1
 }
 
+# Same way the applaunch postinst talks to the user's systemd (needs root).
 user_systemctl() {
-    systemctl --user --machine="$(ui_user)@" "$@"
+    runuser -u "$(ui_user)" -- env XDG_RUNTIME_DIR=/run/user/1000 \
+        DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus systemctl --user "$@"
 }
 
 unit_prop() {
@@ -54,31 +57,49 @@ unit_prop() {
 }
 
 restart_launcher() {
-    user_systemctl restart "$UNIT" 2>/dev/null || log "could not restart $UNIT, restart it by hand"
+    user_systemctl restart "$UNIT"
 }
 
-# Restart the launcher and report whether it stays up for ~10 s.
+# Restart the launcher and check that the new process runs $BIN and stays up.
 restart_and_watch() {
-    restart_launcher
+    restart_launcher || { log "could not restart $UNIT"; return 1; }
     sleep 2
     pid=$(unit_prop MainPID)
     restarts=$(unit_prop NRestarts)
+    [ -n "$pid" ] && [ "$pid" != 0 ] || return 1
+    # A process started before the swap shows "$BIN (deleted)" here.
+    [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$BIN" ] || return 1
     sleep 8
     [ "$(unit_prop ActiveState)" = active ] && [ "$(unit_prop NRestarts)" = "$restarts" ] &&
-        [ -n "$pid" ] && [ "$pid" != 0 ] && [ "$(unit_prop MainPID)" = "$pid" ]
+        [ "$(unit_prop MainPID)" = "$pid" ]
 }
 
 put_stock_back() {
     # Also called from the dpkg hook: no dpkg-divert here (dpkg may still hold
     # its lock), just copy the stock binary over ours. The diversion stays.
-    [ -f "$STOCK" ] || return 0
-    cp "$STOCK" "$BIN.new" && chmod 0755 "$BIN.new" && mv -f "$BIN.new" "$BIN"
+    [ -f "$STOCK" ] || return 1
+    cp "$STOCK" "$BIN.new" || return 1
+    chmod 0755 "$BIN.new" || return 1
+    mv -f "$BIN.new" "$BIN" || return 1
     echo stock > "$STATE_DIR/active"
+}
+
+cmd_watch() {
+    if restart_and_watch; then
+        log "done, the grid launcher is running (go back: sudo launcher-patch remove)"
+        return 0
+    fi
+    log "the new launcher did not stay up, putting the stock one back"
+    logger -t launcher-patch "grid launcher did not stay up, stock restored" 2>/dev/null || true
+    put_stock_back || log "could not copy the stock launcher back"
+    restart_launcher || true
+    return 1
 }
 
 cmd_install() {
     version=$(launcher_version)
     [ -n "$version" ] || { log "applaunch is not installed"; return 1; }
+    [ -f "$0" ] || { log "run this from a file, not from a pipe"; return 1; }
     url="https://github.com/$REPO/releases/download/grid-for-launcher-v$version"
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
@@ -94,65 +115,71 @@ cmd_install() {
     [ "$(head -c 4 "$tmp/M5CardputerZero-APPLaunch" | od -An -c | tr -d ' ')" = '177ELF' ] ||
         { log "download is not a binary, not installing"; return 1; }
 
-    mkdir -p "$STATE_DIR"
-    if ! is_diverted; then
-        dpkg-divert --local --rename --divert "$STOCK" --add "$BIN" || return 1
-    fi
-    install -m 0755 "$tmp/M5CardputerZero-APPLaunch" "$BIN.new" || return 1
-    mv -f "$BIN.new" "$BIN" || return 1
-    echo "$version" > "$STATE_DIR/launcher"
-    echo patched > "$STATE_DIR/active"
-
+    # Script copy, dpkg hook and sudo rule first, so a vendor update can always
+    # find the hook once our binary is in place.
     if [ "$(readlink -f "$0")" != "$SELF" ]; then
         install -D -m 0755 "$0" "$SELF"
     fi
-    mkdir -p "$(dirname "$HOOK")"
+    mkdir -p "$STATE_DIR" "$(dirname "$HOOK")"
     echo "post-invoke=\"if [ -x $SELF ]; then $SELF check || true; fi\"" > "$HOOK"
-    # Let the user run just this script as root without a password, so going
-    # back to stock or updating needs no password. Nothing else changes in sudo.
+    # Let the launcher user run just this script as root without a password, so
+    # going back to stock or updating needs no password. Nothing else changes.
     user=$(ui_user)
-    if [ "$user" != root ]; then
+    if [ -n "$user" ] && [ "$user" != root ]; then
         echo "$user ALL=(root) NOPASSWD: $SELF" > "$tmp/sudoers"
         if visudo -cf "$tmp/sudoers" >/dev/null; then
             install -m 0440 "$tmp/sudoers" "$SUDOERS"
         fi
     fi
 
+    if ! is_diverted; then
+        dpkg-divert --local --rename --divert "$STOCK" --add "$BIN"
+    fi
+    install -m 0755 "$tmp/M5CardputerZero-APPLaunch" "$BIN.new"
+    mv -f "$BIN.new" "$BIN"
+    echo "$version" > "$STATE_DIR/launcher"
+    echo patched > "$STATE_DIR/active"
+
     log "restarting the launcher and checking it stays up"
-    if restart_and_watch; then
-        log "done, the grid launcher is running (go back: sudo launcher-patch remove)"
+    if command -v systemd-run >/dev/null 2>&1; then
+        systemd-run --quiet --collect --wait --pipe "$SELF" watch
     else
-        log "the new launcher did not stay up, putting the stock one back"
-        put_stock_back
-        restart_launcher
-        return 1
+        cmd_watch
     fi
 }
 
+# dpkg post-invoke hook. Keeps $BIN in step with the stock binary that dpkg
+# writes to $STOCK, unless our build for this exact version is active.
 cmd_check() {
-    [ -f "$STATE_DIR/launcher" ] || return 0
-    [ "$(cat "$STATE_DIR/active" 2>/dev/null)" = patched ] || return 0
-    version=$(launcher_version)
-    if [ "$version" != "$(cat "$STATE_DIR/launcher")" ]; then
-        put_stock_back
-        # The applaunch postinst already restarted the launcher, but that was
-        # still our old binary. Restart once more so the new stock one runs.
-        user_systemctl --no-block restart "$UNIT" 2>/dev/null || true
-        logger -t launcher-patch "applaunch is now $version, stock launcher restored" 2>/dev/null || true
-        log "applaunch changed to $version, stock launcher restored (run: sudo launcher-patch install)"
+    [ -f "$STATE_DIR/active" ] || return 0
+    active=$(cat "$STATE_DIR/active")
+    if [ "$active" = patched ]; then
+        [ "$(launcher_version)" != "$(cat "$STATE_DIR/launcher" 2>/dev/null)" ] || return 0
+        log "applaunch changed to $(launcher_version), going back to the stock launcher (run: sudo launcher-patch install)"
+    else
+        # Stock is active: follow every update and rollback of the package.
+        ! cmp -s "$STOCK" "$BIN" || return 0
     fi
+    put_stock_back || { log "could not copy the stock launcher into place"; return 1; }
+    logger -t launcher-patch "applaunch $(launcher_version): stock launcher in place" 2>/dev/null || true
+    # The applaunch postinst already restarted the launcher, but with the old
+    # binary. Restart once more so the one now in place runs.
+    user_systemctl --no-block restart "$UNIT" 2>/dev/null || true
 }
 
 cmd_remove() {
     if is_diverted; then
-        rm -f "$BIN"
-        dpkg-divert --local --rename --divert "$STOCK" --remove "$BIN"
+        # Put the stock binary in place before touching the diversion, so the
+        # launcher binary never goes missing even if dpkg-divert fails.
+        put_stock_back || { log "stock launcher missing, nothing changed"; return 1; }
+        dpkg-divert --local --no-rename --remove "$BIN" ||
+            { log "dpkg is busy, the stock launcher is in place; run remove again later to finish"; return 1; }
+        rm -f "$STOCK"
     fi
-    rm -f "$HOOK" "$SUDOERS"
+    rm -f "$HOOK" "$SUDOERS" "$SELF"
     rm -rf "$STATE_DIR"
-    restart_launcher
-    rm -f "$SELF"
-    log "stock launcher restored"
+    log "stock launcher restored, restarting it"
+    user_systemctl --no-block restart "$UNIT" 2>/dev/null || true
 }
 
 cmd_status() {
@@ -166,7 +193,8 @@ action="${1:-install}"
 case "$action" in
     install) need_root "$@"; cmd_install ;;
     remove)  need_root "$@"; cmd_remove ;;
-    check)   cmd_check; exit 0 ;;
+    watch)   need_root "$@"; cmd_watch ;;
+    check)   cmd_check || true; exit 0 ;;
     status)  cmd_status; exit 0 ;;
     *) echo "usage: $0 install|remove|status"; exit 2 ;;
 esac

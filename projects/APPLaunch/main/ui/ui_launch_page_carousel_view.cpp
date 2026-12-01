@@ -267,17 +267,23 @@ void UILaunchPage::update_carousel_item(lv_obj_t *panel, lv_obj_t *label,
     set_panel_icon(panel, icon);
 }
 
-static std::string layout_pref_path()
+static std::string layout_pref_dir()
 {
     const char *home = std::getenv("HOME");
-    std::string base = (home && home[0]) ? home : "/home/dead";
-    return base + "/.config/applaunch/home_layout";
+    return (home && home[0]) ? std::string(home) + "/.config/applaunch" : std::string();
+}
+
+static std::string layout_pref_path()
+{
+    const std::string dir = layout_pref_dir();
+    return dir.empty() ? dir : dir + "/home_layout";
 }
 
 void UILaunchPage::load_home_layout_pref()
 {
     if (layout_pref_loaded_) return;
     layout_pref_loaded_ = true;
+    if (layout_pref_path().empty()) return;
     std::ifstream in(layout_pref_path());
     std::string val;
     if (in >> val) {
@@ -287,8 +293,8 @@ void UILaunchPage::load_home_layout_pref()
 
 void UILaunchPage::save_home_layout_pref() const
 {
-    const char *home = std::getenv("HOME");
-    std::string dir = std::string((home && home[0]) ? home : "/home/dead") + "/.config/applaunch";
+    const std::string dir = layout_pref_dir();
+    if (dir.empty()) return;
     mkdir(dir.c_str(), 0755);
     std::ofstream out(layout_pref_path(), std::ios::trunc);
     if (out) {

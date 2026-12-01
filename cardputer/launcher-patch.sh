@@ -40,7 +40,9 @@ need_root() {
 }
 
 ui_user() {
-    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then echo "$SUDO_USER"; else echo pi; fi
+    # The launcher runs as UID 1000 (see the applaunch postinst).
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then echo "$SUDO_USER"
+    else getent passwd 1000 | cut -d: -f1; fi
 }
 
 user_systemctl() {
@@ -133,6 +135,9 @@ cmd_check() {
     version=$(launcher_version)
     if [ "$version" != "$(cat "$STATE_DIR/launcher")" ]; then
         put_stock_back
+        # The applaunch postinst already restarted the launcher, but that was
+        # still our old binary. Restart once more so the new stock one runs.
+        user_systemctl --no-block restart "$UNIT" 2>/dev/null || true
         logger -t launcher-patch "applaunch is now $version, stock launcher restored" 2>/dev/null || true
         log "applaunch changed to $version, stock launcher restored (run: sudo launcher-patch install)"
     fi

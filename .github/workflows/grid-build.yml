@@ -1,0 +1,81 @@
+name: Build grid launcher
+
+# Builds only the APPLaunch binary with the home grid for one launcher version
+# and publishes it as release grid-for-launcher-v<version>, which the
+# launcher-patch script on the device downloads.
+
+on:
+  push:
+    branches: [grid]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  LAUNCHER_VERSION: "0.6.111"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+
+    - name: Init SDK submodule
+      run: git submodule update --init --depth=1 SDK
+
+    - name: Install cross toolchain
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libfreetype-dev libpng-dev
+        pip install scons parse requests tqdm
+
+    - name: SDK BSP version
+      id: sdk
+      run: echo "ver=$(tr -d '[:space:]' < ext_components/cp0_lvgl/sdk_version.txt)" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@v4
+      with:
+        path: SDK/github_source/static_lib_${{ steps.sdk.outputs.ver }}
+        key: sdk-bsp-${{ steps.sdk.outputs.ver }}
+
+    - name: Pre-download C-Thread-Pool
+      run: |
+        DEST=SDK/github_source/C-Thread-Pool
+        if [ ! -d "$DEST" ]; then
+          for i in 1 2 3; do
+            curl -fsSL -o /tmp/ctp.zip https://github.com/Pithikos/C-Thread-Pool/archive/refs/heads/master.zip && break
+            sleep 5
+          done
+          unzip -q /tmp/ctp.zip -d /tmp/ctp
+          mv /tmp/ctp/C-Thread-Pool-master "$DEST"
+        fi
+
+    - name: Build APPLaunch (aarch64)
+      run: |
+        cd projects/APPLaunch
+        export CardputerZero=y CONFIG_REPO_AUTOMATION=y
+        export APPLAUNCH_VERSION="$LAUNCHER_VERSION" APPLAUNCH_CHANNEL=release
+        export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+        scons -j$(nproc)
+        file dist/M5CardputerZero-APPLaunch
+
+    - name: Publish release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        mkdir out
+        cp projects/APPLaunch/dist/M5CardputerZero-APPLaunch out/
+        (cd out && sha256sum M5CardputerZero-APPLaunch > M5CardputerZero-APPLaunch.sha256)
+        tag="grid-for-launcher-v$LAUNCHER_VERSION"
+        notes="APPLaunch $LAUNCHER_VERSION with a 3xN app grid on the home screen (G toggles the stock carousel). Built from ${GITHUB_SHA:0:7}."
+        if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release upload "$tag" out/* --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$tag" --notes "$notes" --repo "$GITHUB_REPOSITORY"
+        else
+          gh release create "$tag" out/* --target "$GITHUB_SHA" --title "Grid launcher for applaunch $LAUNCHER_VERSION" \
+            --notes "$notes" --repo "$GITHUB_REPOSITORY"
+        fi

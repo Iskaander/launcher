@@ -141,8 +141,9 @@ void apply_panel(const ScreensaverPanel &panel)
                                  panel.black ? nullptr : s_background_cache.image(), 0);
 }
 
-/* The title mask is a top-layer sibling: the wallpaper's application-area
- * bounds must not clip text in the status bar above it. */
+/* The hint is a top-layer sibling: the wallpaper's application-area bounds
+ * must not clip it. It sits at the bottom of the wallpaper so the status bar
+ * (CPU, temperature, memory on the home page) stays readable while locked. */
 void hide_hint()
 {
     if (s_hint) lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
@@ -156,7 +157,7 @@ void show_hint(const char *text)
      * block after the short TAB/ENTER instruction. */
     lv_obj_set_size(s_hint, LV_SIZE_CONTENT, AppPageRoot::kTopBarHeightPx);
     lv_obj_update_layout(s_hint);
-    lv_obj_set_pos(s_hint, 0, 0);
+    lv_obj_align(s_hint, LV_ALIGN_BOTTOM_MID, 0, -6);
     lv_obj_move_foreground(s_hint);
     lv_obj_clear_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
 }
@@ -408,8 +409,10 @@ void create_objects()
             lv_label_set_long_mode(s_hint, LV_LABEL_LONG_CLIP);
             lv_obj_set_style_bg_color(s_hint, lv_color_black(), 0);
             lv_obj_set_style_bg_opa(s_hint, LV_OPA_COVER, 0);
-            lv_obj_set_style_pad_left(s_hint, 5, 0);
+            lv_obj_set_style_pad_left(s_hint, 6, 0);
+            lv_obj_set_style_pad_right(s_hint, 6, 0);
             lv_obj_set_style_pad_top(s_hint, 2, 0);
+            lv_obj_set_style_radius(s_hint, 5, 0);
             lv_obj_set_style_text_color(s_hint, lv_color_hex(0xCCAA00), 0);
             lv_obj_set_style_text_font(s_hint, &lv_font_montserrat_14, 0);
             lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);

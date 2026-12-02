@@ -11,6 +11,7 @@
 #include "cp0_enum_cast.h"
 #include "launcher_platform.hpp"
 #include "launcher_toast.h"
+#include "home_sort_pref.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -566,11 +567,26 @@ void UILaunchPage::move_grid_selection(int delta_row, int delta_col)
     if (!launch_ || grid_tiles_.empty())
         return;
 
-    const size_t count = grid_tiles_.size();
+    constexpr int kCols = 3;
+    const int count = static_cast<int>(grid_tiles_.size());
     const int cur = static_cast<int>(launch_->current_app_index());
-    int next = cur + delta_row * 3 + delta_col;
-    if (next < 0) next = 0;
-    if (next >= static_cast<int>(count)) next = static_cast<int>(count) - 1;
+    const int last_row = (count - 1) / kCols;
+    int next = cur;
+    if (delta_col != 0) {
+        // Left/right walk the whole list and wrap between the last and first app.
+        next = ((cur + delta_col) % count + count) % count;
+    } else if (delta_row > 0) {
+        next = cur + kCols;
+        if (next >= count) {
+            // From the last row wrap to the top of the same column; from a row
+            // whose cell below is empty, go to the last app.
+            next = cur / kCols == last_row ? cur % kCols : count - 1;
+        }
+    } else if (delta_row < 0) {
+        next = cur - kCols;
+        if (next < 0)  // top row: bottom of the same column, or the last app
+            next = std::min(last_row * kCols + cur % kCols, count - 1);
+    }
     if (next == cur) return;
 
     launch_->select_app_index(static_cast<size_t>(next));
@@ -597,10 +613,51 @@ void UILaunchPage::on_grid_tile_clicked(lv_event_t *event) noexcept
     }
 }
 
+namespace {
+
+lv_obj_t *popup_label(lv_obj_t *parent, const char *text, int size, uint32_t color)
+{
+    lv_obj_t *label = lv_label_create(parent);
+    if (!label)
+        return nullptr;
+    lv_label_set_text(label, text);
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(
+        label, launcher_fonts().get("Montserrat-Bold.ttf", size, LV_FREETYPE_FONT_STYLE_BOLD), LV_PART_MAIN);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), LV_PART_MAIN);
+    return label;
+}
+
+} // namespace
+
+lv_obj_t *UILaunchPage::create_popup_box(int width, int height, uint32_t border_color)
+{
+    hide_popup();
+    if (!screen())
+        return nullptr;
+    lv_obj_t *box = lv_obj_create(screen());
+    if (!box)
+        return nullptr;
+    lv_obj_set_size(box, width, height);
+    // Centered in the 150 px area under the 20 px top bar.
+    lv_obj_align(box, LV_ALIGN_CENTER, 0, 10);
+    lv_obj_clear_flag(box, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_set_style_radius(box, 10, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(box, lv_color_hex(0x10141E), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(box, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(box, lv_color_hex(border_color), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(box, 0, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(box, 0, LV_PART_MAIN);
+    lv_obj_add_event_cb(box, on_owned_obj_deleted, LV_EVENT_DELETE, this);
+    popup_ = box;
+    return box;
+}
+
 void UILaunchPage::show_delete_prompt()
 {
-    hide_delete_prompt();
-    if (!launch_ || !screen())
+    hide_popup();
+    if (!launch_)
         return;
     const app *item = launch_->app_at_index(static_cast<int>(launch_->current_app_index()));
     if (!item)
@@ -610,50 +667,85 @@ void UILaunchPage::show_delete_prompt()
         return;
     }
 
-    lv_obj_t *box = lv_obj_create(screen());
+    lv_obj_t *box = create_popup_box(280, 76, 0xFF5B4A);
     if (!box)
         return;
-    lv_obj_set_size(box, 280, 76);
-    lv_obj_align(box, LV_ALIGN_CENTER, 0, 10);
-    lv_obj_clear_flag(box, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
-    lv_obj_set_style_radius(box, 10, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(box, lv_color_hex(0x10141E), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_width(box, 2, LV_PART_MAIN);
-    lv_obj_set_style_border_color(box, lv_color_hex(0xFF5B4A), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(box, 0, LV_PART_MAIN);
+    popup_kind_ = HomePopup::Delete;
 
-    lv_obj_t *title = lv_label_create(box);
-    if (title) {
+    if (lv_obj_t *title = popup_label(box, ("Delete " + item->Name + "?").c_str(), 16, 0xFFFFFF)) {
         lv_obj_set_width(title, 256);
-        lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 12);
-        lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
-        lv_label_set_text(title, ("Delete " + item->Name + "?").c_str());
         lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-        lv_obj_set_style_text_font(
-            title, launcher_fonts().get("Montserrat-Bold.ttf", 16, LV_FREETYPE_FONT_STYLE_BOLD), LV_PART_MAIN);
-        lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+        lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 12);
     }
-
-    lv_obj_t *hint = lv_label_create(box);
-    if (hint) {
+    if (lv_obj_t *hint = popup_label(box, "Enter: delete    any key: cancel", 12, 0xB8C4D8)) {
         lv_obj_set_width(hint, 256);
-        lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -12);
-        lv_label_set_text(hint, "Enter: delete    any key: cancel");
         lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-        lv_obj_set_style_text_font(
-            hint, launcher_fonts().get("Montserrat-Bold.ttf", 12, LV_FREETYPE_FONT_STYLE_BOLD), LV_PART_MAIN);
-        lv_obj_set_style_text_color(hint, lv_color_hex(0xB8C4D8), LV_PART_MAIN);
+        lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -12);
     }
-
-    lv_obj_add_event_cb(box, on_owned_obj_deleted, LV_EVENT_DELETE, this);
-    delete_prompt_ = box;
 }
 
-void UILaunchPage::hide_delete_prompt()
+void UILaunchPage::show_sort_menu()
 {
-    lv_obj_t *box = delete_prompt_;
-    delete_prompt_ = nullptr;
+    constexpr int kRowHeight = 22;
+    constexpr int kRowStep = 24;
+    constexpr int kFirstRowY = 30;
+    lv_obj_t *box = create_popup_box(
+        220, kFirstRowY + static_cast<int>(kHomeSortModeCount) * kRowStep + 6, 0x3A4A66);
+    if (!box)
+        return;
+    popup_kind_ = HomePopup::Sort;
+    sort_active_ = static_cast<int>(home_sort_mode_load());
+    sort_cursor_ = sort_active_;
+
+    if (lv_obj_t *title = popup_label(box, "Sort apps", 14, 0xFFFFFF))
+        lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
+
+    sort_rows_.clear();
+    for (std::size_t index = 0; index < kHomeSortModeCount; ++index) {
+        lv_obj_t *row = lv_obj_create(box);
+        if (!row)
+            continue;
+        lv_obj_set_size(row, 200, kRowHeight);
+        lv_obj_align(row, LV_ALIGN_TOP_MID, 0, kFirstRowY + static_cast<int>(index) * kRowStep);
+        lv_obj_clear_flag(row, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+        lv_obj_set_style_radius(row, 6, LV_PART_MAIN);
+        lv_obj_set_style_pad_all(row, 0, LV_PART_MAIN);
+        lv_obj_set_style_shadow_width(row, 0, LV_PART_MAIN);
+        if (lv_obj_t *label = popup_label(
+                row, home_sort_mode_label(static_cast<HomeSortMode>(index)), 14, 0xB8C4D8)) {
+            lv_obj_set_width(label, 184);
+            lv_obj_align(label, LV_ALIGN_LEFT_MID, 10, 0);
+        }
+        sort_rows_.push_back(row);
+    }
+    update_sort_menu();
+}
+
+void UILaunchPage::update_sort_menu()
+{
+    for (std::size_t index = 0; index < sort_rows_.size(); ++index) {
+        lv_obj_t *row = sort_rows_[index];
+        if (!row)
+            continue;
+        const bool selected = static_cast<int>(index) == sort_cursor_;
+        const bool active = static_cast<int>(index) == sort_active_;
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x161F30), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(row, selected ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_MAIN);
+        lv_obj_set_style_border_width(row, selected ? 1 : 0, LV_PART_MAIN);
+        lv_obj_set_style_border_color(row, lv_color_hex(0x00F0FF), LV_PART_MAIN);
+        // The order in use now is gold; the cursor row is white.
+        if (lv_obj_t *label = lv_obj_get_child(row, 0))
+            lv_obj_set_style_text_color(
+                label, lv_color_hex(active ? 0xF2C94C : (selected ? 0xFFFFFF : 0xB8C4D8)), LV_PART_MAIN);
+    }
+}
+
+void UILaunchPage::hide_popup()
+{
+    lv_obj_t *box = popup_;
+    popup_ = nullptr;
+    popup_kind_ = HomePopup::None;
+    sort_rows_.clear();
     if (box)
         lv_obj_delete(box);
 }

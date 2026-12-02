@@ -17,6 +17,8 @@
 #include <cstddef>
 #include <functional>
 #include <list>
+
+#include "home_sort_pref.hpp"
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -42,6 +44,8 @@ struct app
     std::string Exec;
     // Full path of the .desktop file this app came from; empty for built-in pages.
     std::string DesktopFile;
+    // Last-write time of that .desktop file (install/update time); 0 for built-ins.
+    long long AddedTime = 0;
     std::function<void(Launch *)> launch;
 
     app(std::string name, std::string icon, std::string exec, bool terminal);
@@ -75,6 +79,8 @@ public:
     void launch_app();
     // Opens a terminal that removes the selected .desktop app's package.
     void uninstall_selected_app();
+    // Saves the home sort order, re-sorts the apps and selects the first one.
+    void set_home_sort_mode(HomeSortMode mode);
 
 private:
     friend struct app;

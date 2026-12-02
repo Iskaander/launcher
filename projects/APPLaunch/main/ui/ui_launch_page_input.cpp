@@ -13,6 +13,8 @@
 #include "keyboard_input.h"
 #include "sample_log.h"
 
+#include <string>
+
 #undef SLOGI
 #define SLOGI(...) do { } while (0)
 
@@ -77,7 +79,7 @@ void UILaunchPage::handle_home_key(lv_event_t *event)
         return;
     }
 
-    if (handle_delete_key(elm))
+    if (handle_popup_key(elm))
         return;
 
     uint32_t code = elm->semantic_key ? elm->semantic_key : fzxc_to_arrow(elm->key_code);
@@ -142,50 +144,85 @@ void UILaunchPage::handle_home_key(lv_event_t *event)
     }
 }
 
-// Hold D on the home screen to delete the selected app. While the prompt is
-// open it owns the keyboard: Enter (on release, like launching) confirms, any
-// other new key press cancels.
-bool UILaunchPage::handle_delete_key(const struct key_item *item)
+// Hold D on the home screen to delete the selected app, hold S to pick the sort
+// order. While a popup is open it owns the keyboard: Enter (on release, like
+// launching) confirms, up/down move in the sort list, any other new key press
+// cancels.
+bool UILaunchPage::handle_popup_key(const struct key_item *item)
 {
-    static constexpr uint32_t kDeleteHoldMs = 600;
-    const uint32_t code = item->semantic_key ? item->semantic_key : item->key_code;
+    static constexpr uint32_t kHoldMs = 600;
+    const uint32_t code = item->semantic_key ? item->semantic_key : fzxc_to_arrow(item->key_code);
 
-    if (delete_prompt_) {
+    if (popup_) {
         if (code == KEY_ENTER || code == KEY_KPENTER) {
-            if (item->key_state == KBD_KEY_RELEASED) {
-                hide_delete_prompt();
-                audio_play_enter();
-                if (launch_) launch_->uninstall_selected_app();
+            if (item->key_state != KBD_KEY_RELEASED)
+                return true;
+            const HomePopup kind = popup_kind_;
+            const int choice = sort_cursor_;
+            hide_popup();
+            audio_play_enter();
+            if (!launch_)
+                return true;
+            if (kind == HomePopup::Delete) {
+                launch_->uninstall_selected_app();
+            } else if (kind == HomePopup::Sort) {
+                const auto mode = static_cast<HomeSortMode>(choice);
+                launch_->set_home_sort_mode(mode);
+                launcher_toast().show((std::string("Sorted: ") + home_sort_mode_label(mode)).c_str());
             }
-        } else if (item->key_state == KBD_KEY_PRESSED) {
-            hide_delete_prompt();
+            return true;
         }
+        if (item->key_state == KBD_KEY_RELEASED)
+            return true;
+        if (popup_kind_ == HomePopup::Sort && (code == KEY_UP || code == KEY_DOWN)) {
+            const int count = static_cast<int>(kHomeSortModeCount);
+            sort_cursor_ = (sort_cursor_ + (code == KEY_DOWN ? 1 : -1) + count) % count;
+            audio_play_switch();
+            update_sort_menu();
+            return true;
+        }
+        if (item->key_state == KBD_KEY_PRESSED)
+            hide_popup();
         return true;
     }
 
-    if (item->key_code != KEY_D)
+    if (item->key_code != KEY_D && item->key_code != KEY_S)
         return false;
 
     if (item->key_state == KBD_KEY_PRESSED) {
-        delete_hold_since_ = lv_tick_get() | 1;
-        delete_hold_fired_ = false;
-    } else if (item->key_state == KBD_KEY_REPEATED) {
-        if (delete_hold_since_ && !delete_hold_fired_ &&
-            lv_tick_elaps(delete_hold_since_) >= kDeleteHoldMs) {
-            delete_hold_fired_ = true;
-            show_delete_prompt();
-        }
-    } else {
-        if (delete_hold_since_ && !delete_hold_fired_) {
-            if (lv_tick_elaps(delete_hold_since_) >= kDeleteHoldMs)
-                show_delete_prompt();
-            else
-                launcher_toast().show("Hold D to delete an app");
-        }
-        delete_hold_since_ = 0;
-        delete_hold_fired_ = false;
+        hold_key_ = item->key_code;
+        hold_since_ = lv_tick_get() | 1;
+        hold_fired_ = false;
+        return true;
     }
+    if (item->key_code != hold_key_ || !hold_since_)
+        return true;
+    if (item->key_state == KBD_KEY_REPEATED) {
+        if (!hold_fired_ && lv_tick_elaps(hold_since_) >= kHoldMs) {
+            hold_fired_ = true;
+            open_hold_popup(hold_key_);
+        }
+        return true;
+    }
+    // Released.
+    if (!hold_fired_) {
+        if (lv_tick_elaps(hold_since_) >= kHoldMs)
+            open_hold_popup(hold_key_);
+        else
+            launcher_toast().show(hold_key_ == KEY_D ? "Hold D to delete an app" : "Hold S to sort apps");
+    }
+    hold_key_ = 0;
+    hold_since_ = 0;
+    hold_fired_ = false;
     return true;
+}
+
+void UILaunchPage::open_hold_popup(uint32_t key_code)
+{
+    if (key_code == KEY_D)
+        show_delete_prompt();
+    else if (key_code == KEY_S)
+        show_sort_menu();
 }
 
 void UILaunchPage::on_left_arrow_clicked(lv_event_t *event) noexcept

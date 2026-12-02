@@ -165,6 +165,13 @@ void Launch::launch_command_in_terminal(const std::string &command,
     p->exec(command, arguments);
 }
 
+void Launch::set_home_sort_mode(HomeSortMode mode)
+{
+    home_sort_mode_save(mode);
+    current_app = 0;
+    applications_reload();
+}
+
 void Launch::uninstall_selected_app()
 {
     const app *item = app_at_index(current_app);

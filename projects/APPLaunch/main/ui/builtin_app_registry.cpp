@@ -16,7 +16,9 @@
 #include "model/dynamic_app_registry.hpp"
 #include "python_terminal_help.hpp"
 #include "settings/settings_page.hpp"
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -172,15 +174,42 @@ void launcher_append_enabled_builtin_apps(std::list<app> &apps)
     }
 }
 
+namespace {
+
+// Case-insensitive ASCII name order, ties broken by install time.
+bool name_less(const app &left, const app &right)
+{
+    const std::size_t length = std::min(left.Name.size(), right.Name.size());
+    for (std::size_t index = 0; index < length; ++index) {
+        const int a = std::tolower(static_cast<unsigned char>(left.Name[index]));
+        const int b = std::tolower(static_cast<unsigned char>(right.Name[index]));
+        if (a != b) return a < b;
+    }
+    if (left.Name.size() != right.Name.size()) return left.Name.size() < right.Name.size();
+    return left.AddedTime < right.AddedTime;
+}
+
+} // namespace
+
 void launcher_sort_app_display_order(std::list<app> &apps)
 {
     constexpr int installable_app_order = std::numeric_limits<int>::max();
-    apps.sort([](const app &left, const app &right) {
+    const HomeSortMode mode = home_sort_mode_load();
+    // std::list::sort is stable, so equal keys keep the loader's install order.
+    apps.sort([mode](const app &left, const app &right) {
         const int left_order = launcher_builtin_app_display_order(left.Name);
         const int right_order = launcher_builtin_app_display_order(right.Name);
         const int normalized_left = left_order >= 0 ? left_order : installable_app_order;
         const int normalized_right = right_order >= 0 ? right_order : installable_app_order;
-        return normalized_left < normalized_right;
+        if (normalized_left != normalized_right) return normalized_left < normalized_right;
+        if (normalized_left != installable_app_order) return false;
+        switch (mode) {
+        case HomeSortMode::NameAsc: return name_less(left, right);
+        case HomeSortMode::NameDesc: return name_less(right, left);
+        case HomeSortMode::Newest: return left.AddedTime > right.AddedTime;
+        case HomeSortMode::Oldest: return left.AddedTime < right.AddedTime;
+        }
+        return false;
     });
 }
 

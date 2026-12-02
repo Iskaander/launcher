@@ -89,9 +89,13 @@ private:
     void rebuild_grid();
     void update_grid_selection(bool scroll_into_view);
     void move_grid_selection(int delta_row, int delta_col);
-    bool handle_delete_key(const struct key_item *item);
+    bool handle_popup_key(const struct key_item *item);
+    void open_hold_popup(uint32_t key_code);
+    lv_obj_t *create_popup_box(int width, int height, uint32_t border_color);
     void show_delete_prompt();
-    void hide_delete_prompt();
+    void show_sort_menu();
+    void update_sort_menu();
+    void hide_popup();
     void switch_left();
     void switch_right();
     void fill_left_entering_slot(lv_obj_t *panel, lv_obj_t *label);
@@ -133,9 +137,16 @@ private:
     lv_obj_t *right_arrow_button_ = nullptr;
     lv_obj_t *carousel_container_ = nullptr;
     std::vector<lv_obj_t *> grid_tiles_;
-    lv_obj_t *delete_prompt_ = nullptr;
-    uint32_t delete_hold_since_ = 0;
-    bool delete_hold_fired_ = false;
+    // Hold-key popups on the home screen: hold D = delete, hold S = sort.
+    enum class HomePopup { None, Delete, Sort };
+    lv_obj_t *popup_ = nullptr;
+    HomePopup popup_kind_ = HomePopup::None;
+    std::vector<lv_obj_t *> sort_rows_;
+    int sort_cursor_ = 0;
+    int sort_active_ = 0;
+    uint32_t hold_key_ = 0;
+    uint32_t hold_since_ = 0;
+    bool hold_fired_ = false;
     lv_timer_t *startup_sound_timer_ = nullptr;
     lv_timer_t *startup_delay_timer_ = nullptr;
     StartupTimerContext *startup_sound_context_ = nullptr;

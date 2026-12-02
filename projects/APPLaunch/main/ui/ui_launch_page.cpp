@@ -237,7 +237,9 @@ void UILaunchPage::on_root_deleted(lv_event_t *event) noexcept
         *self->carousel_alive_ = false;
         self->carousel_elements_.fill(nullptr);
         self->grid_tiles_.clear();
-        self->delete_prompt_ = nullptr;
+        self->popup_ = nullptr;
+        self->popup_kind_ = HomePopup::None;
+        self->sort_rows_.clear();
         self->carousel_container_ = nullptr;
         self->left_arrow_button_ = nullptr;
         self->right_arrow_button_ = nullptr;
@@ -257,7 +259,11 @@ void UILaunchPage::on_owned_obj_deleted(lv_event_t *event) noexcept
             self->startup_gif_ == target, self->startup_gif_done_);
         if (self->startup_logo_scr_ == target) self->startup_logo_scr_ = nullptr;
         if (self->startup_gif_ == target) self->startup_gif_ = nullptr;
-        if (self->delete_prompt_ == target) self->delete_prompt_ = nullptr;
+        if (self->popup_ == target) {
+            self->popup_ = nullptr;
+            self->popup_kind_ = HomePopup::None;
+            self->sort_rows_.clear();
+        }
         bool carousel_object_deleted = self->carousel_container_ == target ||
             self->left_arrow_button_ == target || self->right_arrow_button_ == target;
         for (lv_obj_t *&element : self->carousel_elements_) {

@@ -7,6 +7,8 @@
 #include "ui_launch_page.h"
 
 #include "hal_lvgl_bsp.h"
+#include "launch.h"
+#include "launcher_toast.h"
 #include "input_keys.h"
 #include "keyboard_input.h"
 #include "sample_log.h"
@@ -75,6 +77,9 @@ void UILaunchPage::handle_home_key(lv_event_t *event)
         return;
     }
 
+    if (handle_delete_key(elm))
+        return;
+
     uint32_t code = elm->semantic_key ? elm->semantic_key : fzxc_to_arrow(elm->key_code);
 
     SLOGI("[LAUNCHER] main_key_switch raw=%u->code=%u state=%s sym=%s",
@@ -135,6 +140,52 @@ void UILaunchPage::handle_home_key(lv_event_t *event)
         audio_play_enter();
         launch_selected_app();
     }
+}
+
+// Hold D on the home screen to delete the selected app. While the prompt is
+// open it owns the keyboard: Enter (on release, like launching) confirms, any
+// other new key press cancels.
+bool UILaunchPage::handle_delete_key(const struct key_item *item)
+{
+    static constexpr uint32_t kDeleteHoldMs = 600;
+    const uint32_t code = item->semantic_key ? item->semantic_key : item->key_code;
+
+    if (delete_prompt_) {
+        if (code == KEY_ENTER || code == KEY_KPENTER) {
+            if (item->key_state == KBD_KEY_RELEASED) {
+                hide_delete_prompt();
+                audio_play_enter();
+                if (launch_) launch_->uninstall_selected_app();
+            }
+        } else if (item->key_state == KBD_KEY_PRESSED) {
+            hide_delete_prompt();
+        }
+        return true;
+    }
+
+    if (item->key_code != KEY_D)
+        return false;
+
+    if (item->key_state == KBD_KEY_PRESSED) {
+        delete_hold_since_ = lv_tick_get() | 1;
+        delete_hold_fired_ = false;
+    } else if (item->key_state == KBD_KEY_REPEATED) {
+        if (delete_hold_since_ && !delete_hold_fired_ &&
+            lv_tick_elaps(delete_hold_since_) >= kDeleteHoldMs) {
+            delete_hold_fired_ = true;
+            show_delete_prompt();
+        }
+    } else {
+        if (delete_hold_since_ && !delete_hold_fired_) {
+            if (lv_tick_elaps(delete_hold_since_) >= kDeleteHoldMs)
+                show_delete_prompt();
+            else
+                launcher_toast().show("Hold D to delete an app");
+        }
+        delete_hold_since_ = 0;
+        delete_hold_fired_ = false;
+    }
+    return true;
 }
 
 void UILaunchPage::on_left_arrow_clicked(lv_event_t *event) noexcept

@@ -40,6 +40,8 @@ struct app
     std::string Name;
     std::string Icon;
     std::string Exec;
+    // Full path of the .desktop file this app came from; empty for built-in pages.
+    std::string DesktopFile;
     std::function<void(Launch *)> launch;
 
     app(std::string name, std::string icon, std::string exec, bool terminal);
@@ -71,6 +73,8 @@ public:
     const app *app_at_index(int index) const;
     const app *carousel_slot_app(size_t slot) const;
     void launch_app();
+    // Opens a terminal that removes the selected .desktop app's package.
+    void uninstall_selected_app();
 
 private:
     friend struct app;
@@ -81,6 +85,7 @@ private:
     void launch_Exec_in_terminal(const std::string &exec, bool sysplause = true,
                                  TerminalHelpFactory help_factory = nullptr);
     void launch_Exec(const std::string &exec, bool keep_root = false);
+    void launch_command_in_terminal(const std::string &command, const std::list<std::string> &arguments);
     void applications_load();
     void refresh_home_carousel();
     void reload_home_icons();

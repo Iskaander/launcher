@@ -10,6 +10,7 @@
 #include "animation/ui_launcher_animation.h"
 #include "cp0_enum_cast.h"
 #include "launcher_platform.hpp"
+#include "launcher_toast.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -594,4 +595,65 @@ void UILaunchPage::on_grid_tile_clicked(lv_event_t *event) noexcept
             break;
         }
     }
+}
+
+void UILaunchPage::show_delete_prompt()
+{
+    hide_delete_prompt();
+    if (!launch_ || !screen())
+        return;
+    const app *item = launch_->app_at_index(static_cast<int>(launch_->current_app_index()));
+    if (!item)
+        return;
+    if (item->DesktopFile.empty()) {
+        launcher_toast().show("Built-in app, can't delete it");
+        return;
+    }
+
+    lv_obj_t *box = lv_obj_create(screen());
+    if (!box)
+        return;
+    lv_obj_set_size(box, 280, 76);
+    lv_obj_align(box, LV_ALIGN_CENTER, 0, 10);
+    lv_obj_clear_flag(box, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_set_style_radius(box, 10, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(box, lv_color_hex(0x10141E), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(box, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(box, lv_color_hex(0xFF5B4A), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(box, 0, LV_PART_MAIN);
+
+    lv_obj_t *title = lv_label_create(box);
+    if (title) {
+        lv_obj_set_width(title, 256);
+        lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 12);
+        lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+        lv_label_set_text(title, ("Delete " + item->Name + "?").c_str());
+        lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_obj_set_style_text_font(
+            title, launcher_fonts().get("Montserrat-Bold.ttf", 16, LV_FREETYPE_FONT_STYLE_BOLD), LV_PART_MAIN);
+        lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    }
+
+    lv_obj_t *hint = lv_label_create(box);
+    if (hint) {
+        lv_obj_set_width(hint, 256);
+        lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -12);
+        lv_label_set_text(hint, "Enter: delete    any key: cancel");
+        lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_obj_set_style_text_font(
+            hint, launcher_fonts().get("Montserrat-Bold.ttf", 12, LV_FREETYPE_FONT_STYLE_BOLD), LV_PART_MAIN);
+        lv_obj_set_style_text_color(hint, lv_color_hex(0xB8C4D8), LV_PART_MAIN);
+    }
+
+    lv_obj_add_event_cb(box, on_owned_obj_deleted, LV_EVENT_DELETE, this);
+    delete_prompt_ = box;
+}
+
+void UILaunchPage::hide_delete_prompt()
+{
+    lv_obj_t *box = delete_prompt_;
+    delete_prompt_ = nullptr;
+    if (box)
+        lv_obj_delete(box);
 }

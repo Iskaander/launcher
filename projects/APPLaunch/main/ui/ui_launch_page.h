@@ -17,6 +17,7 @@
 #include <vector>
 
 class Launch;
+struct key_item;
 
 class UILaunchPage : public home_base
 {
@@ -88,6 +89,9 @@ private:
     void rebuild_grid();
     void update_grid_selection(bool scroll_into_view);
     void move_grid_selection(int delta_row, int delta_col);
+    bool handle_delete_key(const struct key_item *item);
+    void show_delete_prompt();
+    void hide_delete_prompt();
     void switch_left();
     void switch_right();
     void fill_left_entering_slot(lv_obj_t *panel, lv_obj_t *label);
@@ -129,6 +133,9 @@ private:
     lv_obj_t *right_arrow_button_ = nullptr;
     lv_obj_t *carousel_container_ = nullptr;
     std::vector<lv_obj_t *> grid_tiles_;
+    lv_obj_t *delete_prompt_ = nullptr;
+    uint32_t delete_hold_since_ = 0;
+    bool delete_hold_fired_ = false;
     lv_timer_t *startup_sound_timer_ = nullptr;
     lv_timer_t *startup_delay_timer_ = nullptr;
     StartupTimerContext *startup_sound_context_ = nullptr;

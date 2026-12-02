@@ -147,6 +147,41 @@ void Launch::launch_Exec_in_terminal(const std::string &exec, bool sysplause,
     p->exec(exec);
 }
 
+void Launch::launch_command_in_terminal(const std::string &command,
+                                        const std::list<std::string> &arguments)
+{
+    if (!begin_page_launch()) return;
+    SLOGI("Launching terminal command: %s", command.c_str());
+    ui_loading::show("Loading...");
+    lv_refr_now(nullptr);
+    auto p = std::make_shared<UISTPage>(nullptr);
+    if (!p->screen())
+        throw std::runtime_error("terminal page creation failed");
+    app_Page = p;
+    p->navigate_home = std::bind(&Launch::go_back_home, this);
+    p->terminal_sysplause = true;
+    ui_loading::hide();
+    cp0_lvgl_start_app_page(*p);
+    p->exec(command, arguments);
+}
+
+void Launch::uninstall_selected_app()
+{
+    const app *item = app_at_index(current_app);
+    if (!item || item->DesktopFile.empty()) return;
+    // Same removal the Store does (dpkg --remove), run in the terminal so the
+    // sudo password can be typed and the result stays readable. The launcher's
+    // own package is never removed from here.
+    static const char kScript[] =
+        "f=\"$1\"; name=\"$2\"\n"
+        "pkg=$(dpkg-query -S \"$f\" 2>/dev/null | head -n1 | cut -d: -f1)\n"
+        "if [ -z \"$pkg\" ]; then echo \"$name is not from a package, can't delete it here.\"; exit 1; fi\n"
+        "if [ \"$pkg\" = applaunch ]; then echo \"$name is part of the launcher, can't delete it.\"; exit 1; fi\n"
+        "echo \"Deleting $name (package $pkg)\"\n"
+        "sudo dpkg --remove \"$pkg\" && echo && echo \"$name deleted.\"\n";
+    launch_command_in_terminal("bash", {"-c", kScript, "delete-app", item->DesktopFile, item->Name});
+}
+
 void Launch::launch_Exec(const std::string &exec, bool keep_root)
 {
     SLOGI("Launching external app: %s (keep_root=%d)", exec.c_str(), keep_root);

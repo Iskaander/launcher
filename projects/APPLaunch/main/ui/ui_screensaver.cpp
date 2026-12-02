@@ -155,9 +155,10 @@ std::string read_first_line(const std::filesystem::path &path)
 long battery_time_to_full_seconds()
 {
     std::error_code error;
-    for (const auto &entry : std::filesystem::directory_iterator("/sys/class/power_supply", error)) {
-        if (read_first_line(entry.path() / "type") != "Battery") continue;
-        const std::string value = read_first_line(entry.path() / "time_to_full_now");
+    std::filesystem::directory_iterator it("/sys/class/power_supply", error);
+    for (; !error && it != std::filesystem::directory_iterator(); it.increment(error)) {
+        if (read_first_line(it->path() / "type") != "Battery") continue;
+        const std::string value = read_first_line(it->path() / "time_to_full_now");
         if (value.empty()) return -1;
         return std::strtol(value.c_str(), nullptr, 10);
     }
@@ -194,7 +195,7 @@ std::string charging_text()
     return text;
 }
 
-void refresh_info()
+void refresh_info_unchecked()
 {
     if (!s_info || !s_clock || !s_date || !s_charge) return;
     s_info_tick = lv_tick_get();
@@ -218,6 +219,15 @@ void refresh_info()
     lv_label_set_text(s_charge, charge.c_str());
     if (charge.empty()) lv_obj_add_flag(s_charge, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(s_charge, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Never lets an exception out: the callers' catch blocks drop the lock. */
+void refresh_info() noexcept
+{
+    try {
+        refresh_info_unchecked();
+    } catch (...) {
+    }
 }
 
 lv_obj_t *create_info_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, int y)

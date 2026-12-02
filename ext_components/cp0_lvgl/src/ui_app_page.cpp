@@ -443,6 +443,9 @@ bool read_wifi_rssi_dbm(int &dbm)
 bool bluetooth_adapter_up()
 {
 #if defined(__linux__)
+    // Without this the socket() call below would make the kernel try to load
+    // the Bluetooth module (modprobe) on every status refresh.
+    if (access("/sys/class/bluetooth", F_OK) != 0) return false;
     constexpr int kAfBluetooth = 31;
     constexpr int kBtProtoHci = 1;
     struct HciDevReq { uint16_t dev_id; uint32_t dev_opt; };
@@ -783,7 +786,8 @@ void AppTopBarNetworkComponent::refresh()
     else lv_obj_add_flag(wifi_panel_, LV_OBJ_FLAG_HIDDEN);
 
     int dbm = 0;
-    if (status.connected && read_wifi_rssi_dbm(dbm)) {
+    // With Ethernet up too the bar gets crowded; the bars alone say enough.
+    if (status.connected && !status.ethernet && read_wifi_rssi_dbm(dbm)) {
         char text[8];
         std::snprintf(text, sizeof(text), "%d", dbm);
         lv_label_set_text(dbm_label_, text);

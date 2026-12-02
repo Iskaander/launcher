@@ -222,7 +222,8 @@ static void test_hold_gesture_enters_lock()
     assert(!s_model.hold_pending());
     // Entering the lock clears the persistent announcement.
     assert(hold_hint_hides == 1);
-    assert(lv_obj_get_child_count(s_overlay) == 0);
+    // Only the clock/date layer, hidden while the screen is black.
+    assert(lv_obj_get_child_count(s_overlay) == 1 && s_info && lv_obj_has_flag(s_info, LV_OBJ_FLAG_HIDDEN));
     assert(s_hint && lv_obj_has_flag(s_hint, LV_OBJ_FLAG_HIDDEN));
     assert_sound("lock.mp3");
 
@@ -275,7 +276,8 @@ static void test_screensaver_panel()
     assert(backlight_raw == 0 && backlight_suspends == 1);
     assert(s_screen_off_backlight_raw == 128);
     // No artwork is painted, and no frames are driven for a static panel.
-    assert(lv_obj_get_child_count(s_overlay) == 0);
+    // Only the clock/date layer, hidden while the screen is black.
+    assert(lv_obj_get_child_count(s_overlay) == 1 && s_info && lv_obj_has_flag(s_info, LV_OBJ_FLAG_HIDDEN));
     assert(s_hint && lv_obj_has_flag(s_hint, LV_OBJ_FLAG_HIDDEN));
     assert_sound("lock.mp3");
 
@@ -300,7 +302,7 @@ static void test_screensaver_panel()
     lv_text_get_size(&text_size, lv_label_get_text(s_hint), &lv_font_montserrat_14,
                      0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     assert(lv_obj_get_width(s_hint) == text_size.x + 12);
-    assert(lv_obj_get_x(s_hint) == (width - lv_obj_get_width(s_hint)) / 2);
+    assert(lv_obj_get_x(s_hint) == width / 2 - lv_obj_get_width(s_hint) / 2);
     assert(lv_obj_get_style_bg_opa(s_hint, LV_PART_MAIN) == LV_OPA_TRANSP);
     assert(s_info && !lv_obj_has_flag(s_info, LV_OBJ_FLAG_HIDDEN));
     assert(std::strcmp(lv_label_get_text(s_clock), "12:34") == 0);

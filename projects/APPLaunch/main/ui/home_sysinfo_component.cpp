@@ -6,6 +6,7 @@
 
 #include "home_sysinfo_component.hpp"
 
+#include "home_sysinfo_icons.h"
 #include "ui.h"
 
 #include <cstdio>
@@ -17,8 +18,54 @@
 namespace {
 
 constexpr uint32_t kRefreshMs = 2000;
-constexpr uint32_t kKeyColor = 0x8A96A8;
-constexpr uint32_t kValueColor = 0xFFFFFF;
+constexpr uint32_t kIconColor = 0x9AA5B5;
+constexpr uint32_t kValueColor = 0xEEF1F6;
+
+// Calm white -> soft amber -> soft red as a reading goes from calm through warm
+// to hot. For free memory the scale runs the other way (less is worse).
+lv_color_t shade(double value, double calm, double warm, double hot)
+{
+    const lv_color_t white = lv_color_hex(kValueColor);
+    const lv_color_t amber = lv_color_hex(0xF2C26B);
+    const lv_color_t red = lv_color_hex(0xEE8676);
+    const bool reversed = hot < calm;
+    if (reversed) {
+        value = -value;
+        calm = -calm;
+        warm = -warm;
+        hot = -hot;
+    }
+    if (value <= calm) return white;
+    if (value <= warm)
+        return lv_color_mix(amber, white, static_cast<uint8_t>(255 * (value - calm) / (warm - calm)));
+    const double t = value >= hot ? 1.0 : (value - warm) / (hot - warm);
+    return lv_color_mix(red, amber, static_cast<uint8_t>(255 * t));
+}
+
+const lv_image_dsc_t *icon(const uint8_t *alpha, int width, int height, lv_image_dsc_t &dsc)
+{
+    if (!dsc.data) {
+        dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        dsc.header.cf = LV_COLOR_FORMAT_A8;
+        dsc.header.w = static_cast<uint32_t>(width);
+        dsc.header.h = static_cast<uint32_t>(height);
+        dsc.header.stride = static_cast<uint32_t>(width);
+        dsc.data_size = static_cast<uint32_t>(width * height);
+        dsc.data = alpha;
+    }
+    return &dsc;
+}
+
+lv_obj_t *make_icon(lv_obj_t *parent, const lv_image_dsc_t *src)
+{
+    lv_obj_t *image = lv_image_create(parent);
+    if (!image) return nullptr;
+    lv_image_set_src(image, src);
+    // A8 images are drawn in the recolor colour.
+    lv_obj_set_style_image_recolor(image, lv_color_hex(kIconColor), 0);
+    lv_obj_set_style_image_recolor_opa(image, LV_OPA_COVER, 0);
+    return image;
+}
 
 const lv_font_t *sysinfo_font()
 {
@@ -82,16 +129,9 @@ bool read_mem_available_kb(long &value)
     return false;
 }
 
-uint32_t temp_color(long celsius)
-{
-    if (celsius >= 75) return 0xFF5B4A;
-    if (celsius >= 60) return 0xF2C94C;
-    return 0x7BD88F;
-}
-
 } // namespace
 
-HomeSysInfoComponent::HomeSysInfoComponent() : AppTopBarComponent("applaunch.sysinfo", 190)
+HomeSysInfoComponent::HomeSysInfoComponent() : AppTopBarComponent("applaunch.sysinfo", 170)
 {
 }
 
@@ -109,14 +149,18 @@ void HomeSysInfoComponent::on_create(lv_obj_t *obj)
     lv_obj_set_flex_align(obj, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(obj, 9, 0);
 
+    namespace icons = home_sysinfo_icons;
+    static lv_image_dsc_t cpu_icon{}, thermo_icon{}, ram_icon{};
     if (lv_obj_t *cpu = make_group(obj)) {
-        make_label(cpu, "CPU", kKeyColor);
+        make_icon(cpu, icon(icons::kCpuAlpha, icons::kCpuW, icons::kCpuH, cpu_icon));
         cpu_value_ = make_label(cpu, "--%", kValueColor);
     }
-    if (lv_obj_t *temp = make_group(obj))
-        temp_value_ = make_label(temp, "--\xC2\xB0" "C", kValueColor);
+    if (lv_obj_t *temp = make_group(obj)) {
+        make_icon(temp, icon(icons::kThermoAlpha, icons::kThermoW, icons::kThermoH, thermo_icon));
+        temp_value_ = make_label(temp, "--\xC2\xB0", kValueColor);
+    }
     if (lv_obj_t *ram = make_group(obj)) {
-        make_label(ram, "RAM", kKeyColor);
+        make_icon(ram, icon(icons::kRamAlpha, icons::kRamW, icons::kRamH, ram_icon));
         ram_value_ = make_label(ram, "--M", kValueColor);
     }
 }
@@ -159,9 +203,11 @@ void HomeSysInfoComponent::refresh()
     if (cpu_value_ && read_cpu_times(busy, total)) {
         // Load since the previous sample; the first sample only sets the baseline.
         if (have_prev_ && total > prev_total_ && busy >= prev_busy_) {
-            const unsigned long long percent = (busy - prev_busy_) * 100 / (total - prev_total_);
+            unsigned long long percent = (busy - prev_busy_) * 100 / (total - prev_total_);
+            if (percent > 100) percent = 100;  // iowait can step backwards
             std::snprintf(text, sizeof(text), "%llu%%", percent);
             lv_label_set_text(cpu_value_, text);
+            lv_obj_set_style_text_color(cpu_value_, shade(static_cast<double>(percent), 40, 70, 95), 0);
         }
         prev_busy_ = busy;
         prev_total_ = total;
@@ -171,9 +217,9 @@ void HomeSysInfoComponent::refresh()
     long millideg = 0;
     if (temp_value_ && read_long("/sys/class/thermal/thermal_zone0/temp", millideg)) {
         const long celsius = (millideg + 500) / 1000;
-        std::snprintf(text, sizeof(text), "%ld\xC2\xB0" "C", celsius);
+        std::snprintf(text, sizeof(text), "%ld\xC2\xB0", celsius);
         lv_label_set_text(temp_value_, text);
-        lv_obj_set_style_text_color(temp_value_, lv_color_hex(temp_color(celsius)), 0);
+        lv_obj_set_style_text_color(temp_value_, shade(static_cast<double>(celsius), 55, 68, 80), 0);
     }
 
     long available_kb = 0;
@@ -183,6 +229,7 @@ void HomeSysInfoComponent::refresh()
         else
             std::snprintf(text, sizeof(text), "%ldM", available_kb / 1024);
         lv_label_set_text(ram_value_, text);
+        lv_obj_set_style_text_color(ram_value_, shade(available_kb / 1024.0, 80, 40, 20), 0);
     }
 }
 

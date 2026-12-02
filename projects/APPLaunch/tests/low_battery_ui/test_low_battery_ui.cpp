@@ -74,6 +74,7 @@ static int sound_plays(const char *asset)
 }
 
 extern "C" cp0_battery_info_t cp0_battery_read() { ++battery_reads; return battery; }
+extern "C" void cp0_time_str(char *buf, int buf_size) { std::snprintf(buf, buf_size, "12:34"); }
 extern "C" void cp0_system_shutdown() { ++shutdown_calls; }
 
 static void set_battery(int soc, bool charging = false, bool valid = true)
@@ -290,25 +291,32 @@ static void test_screensaver_panel()
     assert(s_hint && !lv_obj_has_flag(s_hint, LV_OBJ_FLAG_HIDDEN));
     assert(std::strcmp(lv_label_get_text(s_hint), "Press TAB to unlock") == 0);
     lv_obj_update_layout(s_overlay);
-    assert(lv_obj_get_y(s_hint) == 0);
+    lv_obj_update_layout(s_hint);
+    /* The hint sits at the bottom of the wallpaper, centred, with no plate, so
+     * the status bar stays readable; the clock and date are on the wallpaper. */
     assert(lv_obj_get_height(s_hint) == top);
+    assert(lv_obj_get_y(s_hint) == height - top - 4);
     lv_point_t text_size{};
     lv_text_get_size(&text_size, lv_label_get_text(s_hint), &lv_font_montserrat_14,
                      0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    assert(lv_obj_get_width(s_hint) == text_size.x + 5);
-    assert(lv_obj_get_style_bg_opa(s_hint, LV_PART_MAIN) == LV_OPA_COVER);
-    assert(lv_color_eq(lv_obj_get_style_bg_color(s_hint, LV_PART_MAIN), lv_color_black()));
+    assert(lv_obj_get_width(s_hint) == text_size.x + 12);
+    assert(lv_obj_get_x(s_hint) == (width - lv_obj_get_width(s_hint)) / 2);
+    assert(lv_obj_get_style_bg_opa(s_hint, LV_PART_MAIN) == LV_OPA_TRANSP);
+    assert(s_info && !lv_obj_has_flag(s_info, LV_OBJ_FLAG_HIDDEN));
+    assert(std::strcmp(lv_label_get_text(s_clock), "12:34") == 0);
     auto *snapshot = lv_snapshot_take(lv_layer_top(), LV_COLOR_FORMAT_RGB888);
     assert(snapshot);
-    int yellow_pixels = 0;
-    for (int y = 0; y < top; ++y) {
-        for (int x = 0; x < lv_obj_get_width(s_hint); ++x) {
+    int text_pixels = 0;
+    const int hint_x = lv_obj_get_x(s_hint);
+    const int hint_y = lv_obj_get_y(s_hint);
+    for (int y = hint_y; y < hint_y + top; ++y) {
+        for (int x = hint_x; x < hint_x + lv_obj_get_width(s_hint); ++x) {
             const auto *pixel = static_cast<const uint8_t *>(lv_draw_buf_goto_xy(snapshot, x, y));
-            if (pixel[2] > 100 && pixel[1] > 70 && pixel[0] < 30) ++yellow_pixels;
+            if (pixel[0] > 150 && pixel[1] > 150 && pixel[2] > 150) ++text_pixels;
         }
     }
     lv_draw_buf_destroy(snapshot);
-    assert(yellow_pixels > 100);
+    assert(text_pixels > 100);
     assert_sound("select.mp3");
     key(KEY_ESC, KBD_KEY_RELEASED, true);
 
@@ -318,7 +326,7 @@ static void test_screensaver_panel()
     assert(std::strcmp(lv_label_get_text(s_hint), "Press ENTER to unlock") == 0);
     lv_text_get_size(&text_size, lv_label_get_text(s_hint), &lv_font_montserrat_14,
                      0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    assert(lv_obj_get_width(s_hint) == text_size.x + 5);
+    assert(lv_obj_get_width(s_hint) == text_size.x + 12);
     assert_sound("select.mp3");
     key(KEY_TAB, KBD_KEY_RELEASED, true);
 

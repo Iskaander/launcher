@@ -318,9 +318,13 @@ private:
 
     bool charging_ = false;
     bool low_battery_blink_ = false;
-    lv_obj_t *battery_bar_ = nullptr;
-    lv_obj_t *charge_wave_ = nullptr;
+    // Battery outline with the level fill and the percentage inside it, and a
+    // bolt to its left while charging.
+    lv_obj_t *body_ = nullptr;
+    lv_obj_t *nub_ = nullptr;
+    lv_obj_t *fill_ = nullptr;
     lv_obj_t *label_ = nullptr;
+    lv_obj_t *bolt_ = nullptr;
 };
 
 /** @brief Built-in top-bar component that displays network state. */
@@ -338,9 +342,11 @@ protected:
 
 private:
     static void child_delete_cb(lv_event_t *event);
+    lv_obj_t *bluetooth_label_ = nullptr;
     lv_obj_t *ethernet_image_ = nullptr;
     lv_obj_t *wifi_panel_ = nullptr;
     lv_obj_t *wifi_bars_[4] = {};
+    lv_obj_t *dbm_label_ = nullptr;
 };
 
 /**

@@ -22,6 +22,11 @@
 #include "ui_app_page.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <string>
 #include <utility>
@@ -79,6 +84,13 @@ private:
 
 lv_obj_t *s_overlay = nullptr;
 lv_obj_t *s_hint = nullptr;
+/* Clock, date and the charging line on the wallpaper; children of s_overlay,
+ * so they slide away with it and die with it. */
+lv_obj_t *s_info = nullptr;
+lv_obj_t *s_clock = nullptr;
+lv_obj_t *s_date = nullptr;
+lv_obj_t *s_charge = nullptr;
+uint32_t s_info_tick = 0;
 lv_timer_t *s_timer = nullptr;
 ScreensaverModel s_model;
 LockscreenStateModel s_lock;
@@ -129,6 +141,96 @@ ScreensaverPanel wake_panel()
  * has not been through a layout pass reports stale (zero) dimensions. */
 ScreensaverPanel s_panel;
 
+constexpr uint32_t kInfoRefreshMs = 2000;
+
+std::string read_first_line(const std::filesystem::path &path)
+{
+    std::ifstream in(path);
+    std::string line;
+    std::getline(in, line);
+    return line;
+}
+
+/* The fuel gauge's own "time to full" estimate, in seconds, or -1. */
+long battery_time_to_full_seconds()
+{
+    std::error_code error;
+    for (const auto &entry : std::filesystem::directory_iterator("/sys/class/power_supply", error)) {
+        if (read_first_line(entry.path() / "type") != "Battery") continue;
+        const std::string value = read_first_line(entry.path() / "time_to_full_now");
+        if (value.empty()) return -1;
+        return std::strtol(value.c_str(), nullptr, 10);
+    }
+    return -1;
+}
+
+std::string charging_text()
+{
+    const cp0_battery_info_t battery = cp0_battery_read();
+    if (!battery.valid || (battery.flags & 1) == 0) return {};
+    const int current = std::abs(battery.current_ma);
+    char rate[24] = "";
+    if (current >= 1000)
+        std::snprintf(rate, sizeof(rate), " at %.1f A", current / 1000.0);
+    else if (current > 0)
+        std::snprintf(rate, sizeof(rate), " at %d mA", current);
+
+    long minutes = -1;
+    const long seconds = battery_time_to_full_seconds();
+    if (seconds > 0)
+        minutes = (seconds + 59) / 60;
+    else if (current > 0 && battery.full_mah > battery.remain_mah)
+        minutes = (static_cast<long>(battery.full_mah - battery.remain_mah) * 60 + current - 1) / current;
+
+    std::string text = std::string("Charging") + rate;
+    if (minutes > 0 && minutes < 24 * 60) {
+        char eta[32];
+        if (minutes >= 60)
+            std::snprintf(eta, sizeof(eta), ", full in %ld h %ld min", minutes / 60, minutes % 60);
+        else
+            std::snprintf(eta, sizeof(eta), ", full in %ld min", minutes);
+        text += eta;
+    }
+    return text;
+}
+
+void refresh_info()
+{
+    if (!s_info || !s_clock || !s_date || !s_charge) return;
+    s_info_tick = lv_tick_get();
+
+    char clock[16] = "";
+    cp0_time_str(clock, sizeof(clock));
+    lv_label_set_text(s_clock, clock[0] ? clock : "--:--");
+
+    const std::time_t now = std::time(nullptr);
+    char date[48] = "";
+    // LVGL runs on one thread, so the shared localtime() buffer is fine here.
+    if (const std::tm *local = std::localtime(&now)) {
+        char weekday[16] = "", month[16] = "";
+        std::strftime(weekday, sizeof(weekday), "%A", local);
+        std::strftime(month, sizeof(month), "%B", local);
+        std::snprintf(date, sizeof(date), "%s, %d %s", weekday, local->tm_mday, month);
+    }
+    lv_label_set_text(s_date, date);
+
+    const std::string charge = charging_text();
+    lv_label_set_text(s_charge, charge.c_str());
+    if (charge.empty()) lv_obj_add_flag(s_charge, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(s_charge, LV_OBJ_FLAG_HIDDEN);
+}
+
+lv_obj_t *create_info_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, int y)
+{
+    lv_obj_t *label = lv_label_create(parent);
+    if (!label) return nullptr;
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+    lv_label_set_text(label, "");
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
+    return label;
+}
+
 void apply_panel(const ScreensaverPanel &panel)
 {
     if (!s_overlay) return;
@@ -139,11 +241,22 @@ void apply_panel(const ScreensaverPanel &panel)
     lv_obj_set_style_bg_opa(s_overlay, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_image_src(s_overlay,
                                  panel.black ? nullptr : s_background_cache.image(), 0);
+    /* Dim the wallpaper a little so the clock reads well without a plate. */
+    lv_obj_set_style_bg_image_recolor(s_overlay, lv_color_black(), 0);
+    lv_obj_set_style_bg_image_recolor_opa(s_overlay, panel.black ? LV_OPA_TRANSP : 110, 0);
+    if (s_info) {
+        if (panel.black) {
+            lv_obj_add_flag(s_info, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            refresh_info();
+            lv_obj_remove_flag(s_info, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
 }
 
 /* The hint is a top-layer sibling: the wallpaper's application-area bounds
- * must not clip it. It sits at the bottom of the wallpaper so the status bar
- * (CPU, temperature, memory on the home page) stays readable while locked. */
+ * must not clip it. It sits quietly at the bottom of the wallpaper so the
+ * status bar stays readable while locked. */
 void hide_hint()
 {
     if (s_hint) lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
@@ -157,7 +270,7 @@ void show_hint(const char *text)
      * block after the short TAB/ENTER instruction. */
     lv_obj_set_size(s_hint, LV_SIZE_CONTENT, AppPageRoot::kTopBarHeightPx);
     lv_obj_update_layout(s_hint);
-    lv_obj_align(s_hint, LV_ALIGN_BOTTOM_MID, 0, -6);
+    lv_obj_align(s_hint, LV_ALIGN_BOTTOM_MID, 0, -4);
     lv_obj_move_foreground(s_hint);
     lv_obj_clear_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
 }
@@ -329,6 +442,7 @@ void overlay_delete_cb(lv_event_t *event) noexcept
                 lv_event_get_target(event), lv_event_get_current_target(event), s_overlay))
             return;
         s_overlay = nullptr;
+        s_info = s_clock = s_date = s_charge = nullptr;
         if (s_hint) lv_obj_delete(s_hint);
         s_hint = nullptr;
         s_exiting = false;
@@ -337,6 +451,7 @@ void overlay_delete_cb(lv_event_t *event) noexcept
         update_timer_period();
     } catch (...) {
         s_overlay = nullptr;
+        s_info = s_clock = s_date = s_charge = nullptr;
         if (s_hint) lv_obj_delete(s_hint);
         s_hint = nullptr;
         s_exiting = false;
@@ -401,19 +516,31 @@ void create_objects()
         lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_IGNORE_LAYOUT);
     }
 
+    if (!s_info && s_overlay) {
+        s_info = lv_obj_create(s_overlay);
+        if (s_info) {
+            lv_obj_remove_style_all(s_info);
+            lv_obj_set_size(s_info, lv_pct(100), lv_pct(100));
+            lv_obj_clear_flag(s_info, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE |
+                                                                 LV_OBJ_FLAG_SCROLLABLE));
+            s_clock = create_info_label(s_info, &lv_font_montserrat_46, 0xFFFFFF, 6);
+            s_date = create_info_label(s_info, &lv_font_montserrat_14, 0xE6EAF0, 60);
+            s_charge = create_info_label(s_info, &lv_font_montserrat_14, 0xE6EAF0, 104);
+            lv_obj_add_flag(s_info, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
     if (!s_hint) {
         s_hint = lv_label_create(lv_layer_top());
         if (s_hint) {
             lv_obj_add_event_cb(s_hint, hint_delete_cb, LV_EVENT_DELETE, nullptr);
             lv_obj_remove_style_all(s_hint);
             lv_label_set_long_mode(s_hint, LV_LABEL_LONG_CLIP);
-            lv_obj_set_style_bg_color(s_hint, lv_color_black(), 0);
-            lv_obj_set_style_bg_opa(s_hint, LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_opa(s_hint, LV_OPA_TRANSP, 0);
             lv_obj_set_style_pad_left(s_hint, 6, 0);
             lv_obj_set_style_pad_right(s_hint, 6, 0);
             lv_obj_set_style_pad_top(s_hint, 2, 0);
-            lv_obj_set_style_radius(s_hint, 5, 0);
-            lv_obj_set_style_text_color(s_hint, lv_color_hex(0xCCAA00), 0);
+            lv_obj_set_style_text_color(s_hint, lv_color_hex(0xC0C8D4), 0);
             lv_obj_set_style_text_font(s_hint, &lv_font_montserrat_14, 0);
             lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
         }
@@ -495,7 +622,7 @@ void enter_lockscreen()
     if (s_timer) lv_timer_reset(s_timer);
 }
 
-/* (2)/(3): restore the backlight and replace the top-bar title with the hint. */
+/* (2)/(3): restore the backlight, show the clock and the unlock hint. */
 void show_lockscreen_panel()
 {
     apply_panel(wake_panel());
@@ -526,8 +653,13 @@ void timer_cb(lv_timer_t *timer) noexcept
     const uint32_t now = lv_tick_get();
     if (s_model.active()) {
         /* The visible lock states fall back to the black screen when idle. */
-        if (s_lock.poll(now).sleep)
+        if (s_lock.poll(now).sleep) {
             sleep_lockscreen();
+            return;
+        }
+        /* Clock and charging line only while the wallpaper is visible. */
+        if (!s_panel.black && lv_tick_elaps(s_info_tick) >= kInfoRefreshMs)
+            refresh_info();
         return;
     }
 

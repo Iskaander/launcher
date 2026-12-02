@@ -9,6 +9,21 @@
 #include "cp0_pointer_lifecycle.hpp"
 #include "cp0_status_lifecycle.hpp"
 #include "cp0_status_component_contract.hpp"
+#include "cp0_font_service.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#if defined(__linux__)
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -377,14 +392,7 @@ bool AppTopBarTitleComponent::resources_ready() const
 
 namespace {
 
-void configure_status_component(lv_obj_t *obj, const lv_image_dsc_t *background)
-{
-    lv_obj_set_style_radius(obj, 0, 0);
-    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_image_src(obj, background, 0);
-    lv_obj_set_style_border_width(obj, 0, 0);
-    lv_obj_set_style_pad_all(obj, 0, 0);
-}
+constexpr uint32_t kStatusIconColor = 0x9AA5B5;
 
 lv_obj_t *create_centered_status_label(lv_obj_t *obj)
 {
@@ -397,10 +405,68 @@ lv_obj_t *create_centered_status_label(lv_obj_t *obj)
     return label;
 }
 
+void make_plain(lv_obj_t *obj)
+{
+    lv_obj_remove_style_all(obj);
+    lv_obj_clear_flag(obj, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE |
+                                                      LV_OBJ_FLAG_SCROLLABLE));
+}
+
+// Wi-Fi RSSI in dBm from the kernel's wireless table: no process, one small read.
+bool read_wifi_rssi_dbm(int &dbm)
+{
+#if defined(__linux__)
+    std::ifstream in("/proc/net/wireless");
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        std::string name = line.substr(0, colon);
+        name.erase(0, name.find_first_not_of(' '));
+        if (name.rfind("wl", 0) != 0) continue;
+        std::istringstream fields(line.substr(colon + 1));
+        std::string status, link, level;
+        if (!(fields >> status >> link >> level)) return false;
+        const double value = std::strtod(level.c_str(), nullptr);
+        if (value <= -120.0 || value >= 0.0) return false;
+        dbm = static_cast<int>(value);
+        return true;
+    }
+#else
+    (void)dbm;
+#endif
+    return false;
+}
+
+// Whether any Bluetooth adapter is up (HCI_UP), from one HCIGETDEVLIST ioctl on
+// an HCI socket; works without root and doesn't go through BlueZ.
+bool bluetooth_adapter_up()
+{
+#if defined(__linux__)
+    constexpr int kAfBluetooth = 31;
+    constexpr int kBtProtoHci = 1;
+    struct HciDevReq { uint16_t dev_id; uint32_t dev_opt; };
+    struct HciDevListReq { uint16_t dev_num; HciDevReq dev_req[4]; };
+    const int fd = socket(kAfBluetooth, SOCK_RAW | SOCK_CLOEXEC, kBtProtoHci);
+    if (fd < 0) return false;
+    HciDevListReq list{};
+    list.dev_num = 4;
+    bool up = false;
+    if (ioctl(fd, _IOR('H', 210, int), &list) == 0) {
+        for (int index = 0; index < list.dev_num && index < 4; ++index)
+            if (list.dev_req[index].dev_opt & 1u) up = true;
+    }
+    close(fd);
+    return up;
+#else
+    return false;
+#endif
+}
+
 } // namespace
 
 AppTopBarTimeComponent::AppTopBarTimeComponent()
-    : AppTopBarComponent("cp0.time", 40)
+    : AppTopBarComponent("cp0.time", 42)
 {
 }
 
@@ -411,10 +477,16 @@ AppTopBarTimeComponent::~AppTopBarTimeComponent()
 
 void AppTopBarTimeComponent::on_create(lv_obj_t *obj)
 {
-    configure_status_component(obj, &cp0_status_time_background);
+    // Plain bold white digits, no badge behind them.
+    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
     label_ = create_centered_status_label(obj);
-    if (label_)
+    if (label_) {
+        lv_obj_set_style_text_font(
+            label_, cp0_fonts().get("Montserrat-Bold.ttf", 14, LV_FREETYPE_FONT_STYLE_BOLD), 0);
         lv_obj_add_event_cb(label_, child_delete_cb, LV_EVENT_DELETE, this);
+    }
 }
 
 void AppTopBarTimeComponent::child_delete_cb(lv_event_t *event)
@@ -443,8 +515,18 @@ bool AppTopBarTimeComponent::resources_ready() const
     return cp0::status::resources_ready(resources, 1);
 }
 
+namespace {
+
+constexpr int kBatteryBodyWidth = 27;
+constexpr int kBatteryBodyHeight = 14;
+constexpr int kBatteryFillMax = kBatteryBodyWidth - 4;  // inside the 1 px outline and a 1 px gap
+constexpr int kBatteryBoltWidth = 9;
+constexpr uint32_t kBatteryOutlineColor = 0xB8C2D0;
+
+} // namespace
+
 AppTopBarBatteryComponent::AppTopBarBatteryComponent()
-    : AppTopBarComponent("cp0.battery", 36)
+    : AppTopBarComponent("cp0.battery", kBatteryBodyWidth + 3)
 {
 }
 
@@ -456,45 +538,57 @@ AppTopBarBatteryComponent::~AppTopBarBatteryComponent()
 
 void AppTopBarBatteryComponent::on_create(lv_obj_t *obj)
 {
-    configure_status_component(obj, &cp0_status_battery_background);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
 
-    battery_bar_ = lv_bar_create(obj);
-    if (!battery_bar_) return;
-    lv_obj_add_event_cb(battery_bar_, child_delete_cb, LV_EVENT_DELETE, this);
-    lv_bar_set_value(battery_bar_, 96, LV_ANIM_OFF);
-    lv_bar_set_start_value(battery_bar_, 0, LV_ANIM_OFF);
-    lv_obj_set_size(battery_bar_, 33, 14);
-    lv_obj_set_align(battery_bar_, LV_ALIGN_CENTER);
-    lv_obj_set_style_radius(battery_bar_, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_color(battery_bar_, lv_color_hex(0x484847),
-                              LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(battery_bar_, LV_OPA_TRANSP,
-                            LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_radius(battery_bar_, 0, LV_PART_INDICATOR | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_color(battery_bar_, lv_color_hex(0x66CC33),
-                              LV_PART_INDICATOR | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(battery_bar_, LV_OPA_TRANSP,
-                            LV_PART_INDICATOR | LV_STATE_DEFAULT);
+    bolt_ = lv_label_create(obj);
+    if (!bolt_) return;
+    lv_obj_add_event_cb(bolt_, child_delete_cb, LV_EVENT_DELETE, this);
+    lv_label_set_text(bolt_, LV_SYMBOL_CHARGE);
+    lv_obj_set_style_text_font(bolt_, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(bolt_, lv_color_hex(0xEEF1F6), 0);
+    lv_obj_align(bolt_, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_add_flag(bolt_, LV_OBJ_FLAG_HIDDEN);
 
-    charge_wave_ = lv_obj_create(obj);
-    if (!charge_wave_) return;
-    lv_obj_add_event_cb(charge_wave_, child_delete_cb, LV_EVENT_DELETE, this);
-    lv_obj_set_size(charge_wave_, 8, 14);
-    lv_obj_set_pos(charge_wave_, -8, 1);
-    lv_obj_clear_flag(charge_wave_, static_cast<lv_obj_flag_t>(
-        LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
-    lv_obj_set_style_radius(charge_wave_, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_color(charge_wave_, lv_color_hex(0xFFF176),
-                              LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(charge_wave_, 190, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_width(charge_wave_, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_add_flag(charge_wave_, LV_OBJ_FLAG_HIDDEN);
+    body_ = lv_obj_create(obj);
+    if (!body_) return;
+    lv_obj_add_event_cb(body_, child_delete_cb, LV_EVENT_DELETE, this);
+    make_plain(body_);
+    lv_obj_set_size(body_, kBatteryBodyWidth, kBatteryBodyHeight);
+    lv_obj_align(body_, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_set_style_radius(body_, 3, 0);
+    lv_obj_set_style_border_width(body_, 1, 0);
+    lv_obj_set_style_border_color(body_, lv_color_hex(kBatteryOutlineColor), 0);
 
-    label_ = create_centered_status_label(obj);
-    if (label_) {
-        lv_obj_add_event_cb(label_, child_delete_cb, LV_EVENT_DELETE, this);
-        lv_obj_move_foreground(label_);
-    }
+    nub_ = lv_obj_create(obj);
+    if (!nub_) return;
+    lv_obj_add_event_cb(nub_, child_delete_cb, LV_EVENT_DELETE, this);
+    make_plain(nub_);
+    lv_obj_set_size(nub_, 2, 5);
+    lv_obj_set_style_radius(nub_, 1, 0);
+    lv_obj_set_style_bg_opa(nub_, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(nub_, lv_color_hex(kBatteryOutlineColor), 0);
+    lv_obj_align_to(nub_, body_, LV_ALIGN_OUT_RIGHT_MID, 1, 0);
+
+    fill_ = lv_obj_create(body_);
+    if (!fill_) return;
+    lv_obj_add_event_cb(fill_, child_delete_cb, LV_EVENT_DELETE, this);
+    make_plain(fill_);
+    lv_obj_set_pos(fill_, 1, 1);
+    lv_obj_set_size(fill_, kBatteryFillMax, kBatteryBodyHeight - 4);
+    lv_obj_set_style_radius(fill_, 2, 0);
+    lv_obj_set_style_bg_opa(fill_, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(fill_, lv_color_hex(0x4A5568), 0);
+
+    label_ = lv_label_create(body_);
+    if (!label_) return;
+    lv_obj_add_event_cb(label_, child_delete_cb, LV_EVENT_DELETE, this);
+    lv_obj_set_style_text_color(label_, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(
+        label_, cp0_fonts().get("Montserrat-Bold.ttf", 11, LV_FREETYPE_FONT_STYLE_BOLD), 0);
+    lv_label_set_text(label_, "--");
+    lv_obj_center(label_);
 }
 
 void AppTopBarBatteryComponent::child_delete_cb(lv_event_t *event)
@@ -502,27 +596,33 @@ void AppTopBarBatteryComponent::child_delete_cb(lv_event_t *event)
     auto *self = static_cast<AppTopBarBatteryComponent *>(lv_event_get_user_data(event));
     auto *deleted = static_cast<lv_obj_t *>(lv_event_get_target(event));
     if (!self) return;
-    cp0::clear_if_deleted(self->battery_bar_, deleted);
-    cp0::clear_if_deleted(self->charge_wave_, deleted);
+    cp0::clear_if_deleted(self->body_, deleted);
+    cp0::clear_if_deleted(self->nub_, deleted);
+    cp0::clear_if_deleted(self->fill_, deleted);
     cp0::clear_if_deleted(self->label_, deleted);
+    cp0::clear_if_deleted(self->bolt_, deleted);
 }
 
 void AppTopBarBatteryComponent::update(const cp0_battery_info_t &battery)
 {
-    if (!label_) return;
+    if (!label_ || !fill_) return;
     if (!battery.valid) {
         lv_label_set_text(label_, "--");
+        lv_obj_set_width(fill_, 0);
         set_charging(false);
         set_low_battery_blink(false);
         return;
     }
-    int charge = battery.soc < 0 ? 0 : (battery.soc > 100 ? 100 : battery.soc);
-    char text[16];
-    std::snprintf(text, sizeof(text), "%d%%", charge);
+    const int charge = battery.soc < 0 ? 0 : (battery.soc > 100 ? 100 : battery.soc);
+    char text[8];
+    std::snprintf(text, sizeof(text), "%d", charge);
     lv_label_set_text(label_, text);
     const bool charging = (battery.flags & 1) != 0;
+    lv_obj_set_width(fill_, charge == 0 ? 0 : std::max(2, kBatteryFillMax * charge / 100));
+    lv_obj_set_style_bg_color(
+        fill_, lv_color_hex(charging ? 0x3E8E55 : (charge <= 15 ? 0xA8463C : 0x4A5568)), 0);
     set_charging(charging);
-    set_low_battery_blink(charge < 3);
+    set_low_battery_blink(charge < 3 && !charging);
 }
 
 void AppTopBarBatteryComponent::deactivate()
@@ -538,35 +638,17 @@ void AppTopBarBatteryComponent::blink_cb(void *object, int32_t opacity)
 
 void AppTopBarBatteryComponent::set_charging(bool charging)
 {
-    if (!obj() || !battery_bar_ || !label_ || !charge_wave_) return;
-    lv_obj_set_style_bg_opa(obj(), LV_OPA_TRANSP, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(battery_bar_, LV_OPA_TRANSP,
-                            LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(battery_bar_, LV_OPA_TRANSP,
-                            LV_PART_INDICATOR | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_color(label_, lv_color_hex(charging ? 0xFFF2A8 : 0xFFFFFF),
-                                LV_PART_MAIN | LV_STATE_DEFAULT);
-
+    if (!obj() || !body_ || !nub_ || !bolt_) return;
     if (charging == charging_) return;
     charging_ = charging;
-    if (!charging) {
-        lv_anim_del(charge_wave_, nullptr);
-        lv_obj_set_x(charge_wave_, -8);
-        lv_obj_add_flag(charge_wave_, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-
-    lv_obj_clear_flag(charge_wave_, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(label_);
-    lv_anim_t animation;
-    lv_anim_init(&animation);
-    lv_anim_set_var(&animation, charge_wave_);
-    lv_anim_set_values(&animation, -8, 36);
-    lv_anim_set_time(&animation, 850);
-    lv_anim_set_repeat_count(&animation, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_path_cb(&animation, lv_anim_path_linear);
-    lv_anim_set_exec_cb(&animation, reinterpret_cast<lv_anim_exec_xcb_t>(lv_obj_set_x));
-    lv_anim_start(&animation);
+    // The bolt sits left of the battery only while charging; the battery keeps
+    // its right edge so nothing else in the bar moves more than the bolt width.
+    const int offset = charging ? kBatteryBoltWidth : 0;
+    set_width(kBatteryBodyWidth + 3 + offset);
+    lv_obj_align(body_, LV_ALIGN_LEFT_MID, offset, 0);
+    lv_obj_align_to(nub_, body_, LV_ALIGN_OUT_RIGHT_MID, 1, 0);
+    if (charging) lv_obj_remove_flag(bolt_, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(bolt_, LV_OBJ_FLAG_HIDDEN);
 }
 
 void AppTopBarBatteryComponent::set_low_battery_blink(bool enabled)
@@ -594,17 +676,19 @@ void AppTopBarBatteryComponent::set_low_battery_blink(bool enabled)
 
 void AppTopBarBatteryComponent::on_object_deleted()
 {
-    battery_bar_ = nullptr;
-    charge_wave_ = nullptr;
+    body_ = nullptr;
+    nub_ = nullptr;
+    fill_ = nullptr;
     label_ = nullptr;
+    bolt_ = nullptr;
     charging_ = false;
     low_battery_blink_ = false;
 }
 
 bool AppTopBarBatteryComponent::resources_ready() const
 {
-    const lv_obj_t *resources[] = {battery_bar_, charge_wave_, label_};
-    return cp0::status::resources_ready(resources, 3);
+    const lv_obj_t *resources[] = {body_, nub_, fill_, label_, bolt_};
+    return cp0::status::resources_ready(resources, 5);
 }
 
 AppTopBarNetworkComponent::AppTopBarNetworkComponent()
@@ -620,9 +704,17 @@ AppTopBarNetworkComponent::~AppTopBarNetworkComponent()
 void AppTopBarNetworkComponent::on_create(lv_obj_t *obj)
 {
     lv_obj_set_flex_flow(obj, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(obj, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END,
+    lv_obj_set_flex_align(obj, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(obj, 4, 0);
+
+    bluetooth_label_ = lv_label_create(obj);
+    if (!bluetooth_label_) return;
+    lv_obj_add_event_cb(bluetooth_label_, child_delete_cb, LV_EVENT_DELETE, this);
+    lv_label_set_text(bluetooth_label_, LV_SYMBOL_BLUETOOTH);
+    lv_obj_set_style_text_font(bluetooth_label_, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(bluetooth_label_, lv_color_hex(kStatusIconColor), 0);
+    lv_obj_add_flag(bluetooth_label_, LV_OBJ_FLAG_HIDDEN);
 
     ethernet_image_ = lv_image_create(obj);
     if (!ethernet_image_) return;
@@ -646,6 +738,15 @@ void AppTopBarNetworkComponent::on_create(lv_obj_t *obj)
         lv_obj_set_style_border_width(wifi_bars_[index], 0, 0);
         lv_obj_clear_flag(wifi_bars_[index], LV_OBJ_FLAG_SCROLLABLE);
     }
+
+    dbm_label_ = lv_label_create(obj);
+    if (!dbm_label_) return;
+    lv_obj_add_event_cb(dbm_label_, child_delete_cb, LV_EVENT_DELETE, this);
+    lv_obj_set_style_text_font(
+        dbm_label_, cp0_fonts().get("Montserrat-Bold.ttf", 11, LV_FREETYPE_FONT_STYLE_BOLD), 0);
+    lv_obj_set_style_text_color(dbm_label_, lv_color_hex(kStatusIconColor), 0);
+    lv_label_set_text(dbm_label_, "");
+    lv_obj_add_flag(dbm_label_, LV_OBJ_FLAG_HIDDEN);
     set_visible(false);
 }
 
@@ -654,15 +755,17 @@ void AppTopBarNetworkComponent::child_delete_cb(lv_event_t *event)
     auto *self = static_cast<AppTopBarNetworkComponent *>(lv_event_get_user_data(event));
     auto *deleted = static_cast<lv_obj_t *>(lv_event_get_target(event));
     if (!self) return;
+    cp0::clear_if_deleted(self->bluetooth_label_, deleted);
     cp0::clear_if_deleted(self->ethernet_image_, deleted);
     cp0::clear_if_deleted(self->wifi_panel_, deleted);
     for (lv_obj_t *&bar : self->wifi_bars_)
         cp0::clear_if_deleted(bar, deleted);
+    cp0::clear_if_deleted(self->dbm_label_, deleted);
 }
 
 void AppTopBarNetworkComponent::refresh()
 {
-    if (!obj() || !ethernet_image_ || !wifi_panel_) return;
+    if (!obj() || !ethernet_image_ || !wifi_panel_ || !bluetooth_label_ || !dbm_label_) return;
     for (lv_obj_t *bar : wifi_bars_)
         if (!bar) return;
 
@@ -678,24 +781,40 @@ void AppTopBarNetworkComponent::refresh()
     else lv_obj_add_flag(ethernet_image_, LV_OBJ_FLAG_HIDDEN);
     if (status.connected) lv_obj_remove_flag(wifi_panel_, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(wifi_panel_, LV_OBJ_FLAG_HIDDEN);
-    set_width(status.ethernet && status.connected ? 54 :
-              (status.ethernet ? 28 : recommended_width()));
-    set_visible(status.connected || status.ethernet);
+
+    int dbm = 0;
+    if (status.connected && read_wifi_rssi_dbm(dbm)) {
+        char text[8];
+        std::snprintf(text, sizeof(text), "%d", dbm);
+        lv_label_set_text(dbm_label_, text);
+        lv_obj_remove_flag(dbm_label_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(dbm_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    const bool bluetooth = bluetooth_adapter_up();
+    if (bluetooth) lv_obj_remove_flag(bluetooth_label_, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(bluetooth_label_, LV_OBJ_FLAG_HIDDEN);
+
+    set_width(LV_SIZE_CONTENT);
+    set_visible(status.connected || status.ethernet || bluetooth);
 }
 
 void AppTopBarNetworkComponent::on_object_deleted()
 {
+    bluetooth_label_ = nullptr;
     ethernet_image_ = nullptr;
     wifi_panel_ = nullptr;
     for (lv_obj_t *&bar : wifi_bars_) bar = nullptr;
+    dbm_label_ = nullptr;
 }
 
 bool AppTopBarNetworkComponent::resources_ready() const
 {
     const lv_obj_t *resources[] = {
-        ethernet_image_, wifi_panel_, wifi_bars_[0], wifi_bars_[1],
-        wifi_bars_[2], wifi_bars_[3]};
-    return cp0::status::resources_ready(resources, 6);
+        bluetooth_label_, ethernet_image_, wifi_panel_, wifi_bars_[0], wifi_bars_[1],
+        wifi_bars_[2], wifi_bars_[3], dbm_label_};
+    return cp0::status::resources_ready(resources, 8);
 }
 
 UIAppTopBar::UIAppTopBar()

@@ -148,6 +148,12 @@ UILaunchPage::~UILaunchPage()
     startup_sound_state_->alive.store(false);
     *carousel_alive_ = false;
     navigation_.cancel_navigation();
+    if (popup_) {
+        lv_obj_remove_event_cb_with_user_data(popup_, UILaunchPage::on_owned_obj_deleted, this);
+        lv_obj_delete(popup_);
+        popup_ = nullptr;
+        sort_rows_.clear();
+    }
     if (carousel_container_) {
         lv_obj_remove_event_cb_with_user_data(
             carousel_container_, UILaunchPage::on_owned_obj_deleted, this);

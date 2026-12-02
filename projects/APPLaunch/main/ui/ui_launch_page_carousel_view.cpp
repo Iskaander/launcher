@@ -671,6 +671,10 @@ void UILaunchPage::show_delete_prompt()
     if (!box)
         return;
     popup_kind_ = HomePopup::Delete;
+    // Remember what is being deleted now: the list can reload and re-sort
+    // while the prompt is open.
+    delete_file_ = item->DesktopFile;
+    delete_name_ = item->Name;
 
     if (lv_obj_t *title = popup_label(box, ("Delete " + item->Name + "?").c_str(), 16, 0xFFFFFF)) {
         lv_obj_set_width(title, 256);

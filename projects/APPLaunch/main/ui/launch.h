@@ -77,8 +77,8 @@ public:
     const app *app_at_index(int index) const;
     const app *carousel_slot_app(size_t slot) const;
     void launch_app();
-    // Opens a terminal that removes the selected .desktop app's package.
-    void uninstall_selected_app();
+    // Opens a terminal that removes the package owning this .desktop file.
+    void uninstall_app(const std::string &desktop_file, const std::string &name);
     // Saves the home sort order, re-sorts the apps and selects the first one.
     void set_home_sort_mode(HomeSortMode mode);
 

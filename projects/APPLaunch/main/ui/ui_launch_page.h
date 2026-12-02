@@ -144,6 +144,9 @@ private:
     std::vector<lv_obj_t *> sort_rows_;
     int sort_cursor_ = 0;
     int sort_active_ = 0;
+    std::string delete_file_;
+    std::string delete_name_;
+    bool swallow_enter_release_ = false;
     uint32_t hold_key_ = 0;
     uint32_t hold_since_ = 0;
     bool hold_fired_ = false;

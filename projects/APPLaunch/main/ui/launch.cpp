@@ -172,21 +172,29 @@ void Launch::set_home_sort_mode(HomeSortMode mode)
     applications_reload();
 }
 
-void Launch::uninstall_selected_app()
+void Launch::uninstall_app(const std::string &desktop_file, const std::string &name)
 {
-    const app *item = app_at_index(current_app);
-    if (!item || item->DesktopFile.empty()) return;
+    if (desktop_file.empty()) return;
     // Same removal the Store does (dpkg --remove), run in the terminal so the
     // sudo password can be typed and the result stays readable. The launcher's
     // own package is never removed from here.
     static const char kScript[] =
         "f=\"$1\"; name=\"$2\"\n"
-        "pkg=$(dpkg-query -S \"$f\" 2>/dev/null | head -n1 | cut -d: -f1)\n"
+        "pkg=$(dpkg-query -S \"$f\" 2>/dev/null | grep -v '^diversion' | head -n1 | cut -d: -f1)\n"
         "if [ -z \"$pkg\" ]; then echo \"$name is not from a package, can't delete it here.\"; exit 1; fi\n"
+        "case \"$pkg\" in *,*|*' '*) echo \"$name belongs to several packages ($pkg), delete it in the Store.\"; exit 1;; esac\n"
         "if [ \"$pkg\" = applaunch ]; then echo \"$name is part of the launcher, can't delete it.\"; exit 1; fi\n"
         "echo \"Deleting $name (package $pkg)\"\n"
         "sudo dpkg --remove \"$pkg\" && echo && echo \"$name deleted.\"\n";
-    launch_command_in_terminal("bash", {"-c", kScript, "delete-app", item->DesktopFile, item->Name});
+    try {
+        launch_command_in_terminal("bash", {"-c", kScript, "delete-app", desktop_file, name});
+    } catch (const std::exception &error) {
+        SLOGE("Failed to open the delete terminal for %s: %s", name.c_str(), error.what());
+        abort_page_launch();
+    } catch (...) {
+        SLOGE("Failed to open the delete terminal for %s", name.c_str());
+        abort_page_launch();
+    }
 }
 
 void Launch::launch_Exec(const std::string &exec, bool keep_root)

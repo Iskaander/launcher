@@ -152,19 +152,37 @@ bool UILaunchPage::handle_popup_key(const struct key_item *item)
 {
     static constexpr uint32_t kHoldMs = 600;
     const uint32_t code = item->semantic_key ? item->semantic_key : fzxc_to_arrow(item->key_code);
+    const bool enter = code == KEY_ENTER || code == KEY_KPENTER;
+
+    // An Enter pressed inside a popup must not launch an app on release if the
+    // popup was closed by another key meanwhile.
+    if (!popup_ && enter) {
+        if (item->key_state == KBD_KEY_RELEASED && swallow_enter_release_) {
+            swallow_enter_release_ = false;
+            return true;
+        }
+        swallow_enter_release_ = false;
+    }
 
     if (popup_) {
-        if (code == KEY_ENTER || code == KEY_KPENTER) {
-            if (item->key_state != KBD_KEY_RELEASED)
+        if (enter) {
+            if (item->key_state != KBD_KEY_RELEASED) {
+                swallow_enter_release_ = true;
                 return true;
+            }
+            if (!swallow_enter_release_)
+                return true;  // the release of an Enter pressed before the popup opened
+            swallow_enter_release_ = false;
             const HomePopup kind = popup_kind_;
             const int choice = sort_cursor_;
+            const std::string file = delete_file_;
+            const std::string name = delete_name_;
             hide_popup();
             audio_play_enter();
             if (!launch_)
                 return true;
             if (kind == HomePopup::Delete) {
-                launch_->uninstall_selected_app();
+                launch_->uninstall_app(file, name);
             } else if (kind == HomePopup::Sort) {
                 const auto mode = static_cast<HomeSortMode>(choice);
                 launch_->set_home_sort_mode(mode);
@@ -190,6 +208,8 @@ bool UILaunchPage::handle_popup_key(const struct key_item *item)
         return false;
 
     if (item->key_state == KBD_KEY_PRESSED) {
+        if (item->mods)  // Ctrl+Alt+S and friends are global shortcuts, not ours
+            return false;
         hold_key_ = item->key_code;
         hold_since_ = lv_tick_get() | 1;
         hold_fired_ = false;

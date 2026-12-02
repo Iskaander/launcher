@@ -185,6 +185,9 @@ bool UILaunchPage::handle_popup_key(const struct key_item *item)
                 launch_->uninstall_app(file, name);
             } else if (kind == HomePopup::Sort) {
                 const auto mode = static_cast<HomeSortMode>(choice);
+                // Re-sorting rebuilds every tile and takes a moment: draw the
+                // screen without the popup first so it doesn't look stuck.
+                lv_refr_now(nullptr);
                 launch_->set_home_sort_mode(mode);
                 launcher_toast().show((std::string("Sorted: ") + home_sort_mode_label(mode)).c_str());
             }
